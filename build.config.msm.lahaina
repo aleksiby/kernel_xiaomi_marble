@@ -8,8 +8,6 @@
 . ${ROOT_DIR}/common/build.config.common
 . ${ROOT_DIR}/common/build.config.aarch64
 
-CC="${ROOT_DIR}/common/scripts/gcc-wrapper.py ${CC}"
-
 ################################################################################
 ## Variant setup
 MSM_ARCH=lahaina
