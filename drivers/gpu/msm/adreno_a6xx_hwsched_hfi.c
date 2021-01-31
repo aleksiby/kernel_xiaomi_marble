@@ -447,7 +447,7 @@ static int gmu_import_buffer(struct adreno_device *adreno_dev,
 	int attrs = get_attrs(flags);
 	struct sg_table *sgt;
 	struct kgsl_memdesc *gpu_md = entry->gpu_md;
-	int mapped = 0;
+	size_t mapped;
 	struct gmu_vma_entry *vma = &gmu->vma[GMU_NONCACHED_KERNEL];
 	struct hfi_mem_alloc_desc *desc = &entry->desc;
 
@@ -475,7 +475,7 @@ static int gmu_import_buffer(struct adreno_device *adreno_dev,
 	mapped = iommu_map_sg(gmu->domain,
 			desc->gmu_addr, sgt->sgl, sgt->nents, attrs);
 	if (mapped == 0)
-		dev_err(&gmu->pdev->dev, "gmu map sg err: 0x%08x, %d, %x, %d\n",
+		dev_err(&gmu->pdev->dev, "gmu map sg err: 0x%08x, %u, %x, %zu\n",
 			desc->gmu_addr, sgt->nents, attrs, mapped);
 	else
 		vma->next_va += desc->size;
@@ -846,7 +846,7 @@ static int cp_init(struct adreno_device *adreno_dev)
 	cmds[0] = CREATE_MSG_HDR(H2F_MSG_ISSUE_CMD_RAW,
 		(A6XX_CP_INIT_DWORDS + 1) << 2, HFI_MSG_CMD);
 
-	memcpy(&cmds[1], adreno_dev->cp_init_cmds, A6XX_CP_INIT_DWORDS << 2);
+	a6xx_cp_init_cmds(adreno_dev, &cmds[1]);
 
 	return submit_raw_cmds(adreno_dev, cmds,
 			"CP initialization failed to idle\n");
