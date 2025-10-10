@@ -12,7 +12,7 @@
 #define DEBUG
 #define pr_fmt(fmt)     KBUILD_MODNAME ": " fmt
 
-#define GOODIX_DRM_INTERFACE_WA
+//#define GOODIX_DRM_INTERFACE_WA
 
 #include <linux/init.h>
 #include <linux/module.h>
@@ -43,7 +43,11 @@
 #include <linux/pm_wakeup.h>
 #include <drm/drm_bridge.h>
 #ifndef GOODIX_DRM_INTERFACE_WA
-#include <drm/drm_notifier_mi.h>
+//#include <drm/drm_notifier_mi.h>
+#include <linux/workqueue.h>
+#include <linux/soc/qcom/panel_event_notifier.h>
+static struct drm_panel *active_panel;
+static void *cookie = NULL;
 #endif
 
 #include "gf_spi.h"
@@ -72,6 +76,90 @@
 
 #define N_SPI_MINORS			32  /* ... up to 256 */
 
+static DEFINE_MUTEX(regulator_ocp_lock);
+
+static struct regulator *p_3v3_vreg = NULL;
+static int disable_regulator_3V3(void);
+static int enable_regulator_3V3(struct device *dev);
+
+static int disable_regulator_3V3(void)
+{
+	int rc = 0;
+	mutex_lock(&regulator_ocp_lock);
+	if(p_3v3_vreg == NULL) {
+		pr_err("p_3v3_vreg is null!");
+		mutex_unlock(&regulator_ocp_lock);
+		return 0;
+	}
+
+	if (regulator_is_enabled(p_3v3_vreg)) {
+		pr_err( "regulator_is_enabled and do powered-off\n");
+
+		rc = regulator_disable(p_3v3_vreg);
+		if (rc) {
+			pr_err("disable voltage failed\n");
+			mutex_unlock(&regulator_ocp_lock);
+			return rc;
+		}
+	}
+
+	devm_regulator_put(p_3v3_vreg);
+	p_3v3_vreg = NULL;
+	mutex_unlock(&regulator_ocp_lock);
+	pr_err("disable_regulator_3V3 finish\n");
+	return 0;
+}
+
+static int enable_regulator_3V3(struct device *dev)
+{
+
+	int rc = 0;
+	//struct regulator *vreg;
+	mutex_lock(&regulator_ocp_lock);
+	p_3v3_vreg = devm_regulator_get(dev, "l6c_vdd");
+	if (IS_ERR(p_3v3_vreg)) {
+		pr_err("fp %s: no of vreg found\n", __func__);
+		mutex_unlock(&regulator_ocp_lock);
+		return PTR_ERR(p_3v3_vreg);
+	} else {
+		pr_err("fp %s: of vreg successful found\n", __func__);
+	}
+
+#if 0
+    rc = regulator_set_voltage(vreg, 3300000, 3300000);
+
+	if (rc) {
+		dev_err(dev, "xiaomi %s: set voltage failed\n",__func__);
+		return rc;
+	}
+#endif
+
+	if (regulator_is_enabled(p_3v3_vreg)) {
+		dev_err(dev, "%s: regulator_is_enabled!\n", __func__);
+		mutex_unlock(&regulator_ocp_lock);
+		return 0;
+	}
+
+	rc = regulator_set_load(p_3v3_vreg, 200000);
+	if (rc) {
+		dev_err(dev, "fp %s: set load faild\n", __func__);
+		devm_regulator_put(p_3v3_vreg);
+		p_3v3_vreg = NULL;
+		mutex_unlock(&regulator_ocp_lock);
+		return rc;
+	}
+
+	rc = regulator_enable(p_3v3_vreg);
+	if (rc) {
+		dev_err(dev, "fp %s: enable voltage failed\n", __func__);
+		mutex_unlock(&regulator_ocp_lock);
+		return rc;
+	}
+	//p_3v3_vreg = vreg;
+	mutex_unlock(&regulator_ocp_lock);
+	pr_err("enable_regulator_3V3 finish\n");
+	return rc;
+}
 
 static int SPIDEV_MAJOR;
 
@@ -80,13 +168,14 @@ static LIST_HEAD(device_list);
 static DEFINE_MUTEX(device_list_lock);
 static struct wakeup_source *fp_wakelock = NULL;
 static struct gf_dev gf;
+static void goodix_register_panel_notifier_work(struct work_struct *work);
 
 struct gf_key_map maps[] = {
 	{ EV_KEY, GF_KEY_INPUT_HOME },
 	{ EV_KEY, GF_KEY_INPUT_MENU },
 	{ EV_KEY, GF_KEY_INPUT_BACK },
 	{ EV_KEY, GF_KEY_INPUT_POWER },
-	{ EV_KEY, GF_KEY_DOUBLE_CLICK},
+	{ EV_KEY, GF_KEY_DOUBLE_CLICK },
 #if defined(SUPPORT_NAV_EVENT)
 	{ EV_KEY, GF_NAV_INPUT_UP },
 	{ EV_KEY, GF_NAV_INPUT_DOWN },
@@ -377,6 +466,7 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	gf_nav_event_t nav_event = GF_NAV_NONE;
 #endif
 	int retval = 0;
+	int status = 0;
 	u8 netlink_route = NETLINK_TEST;
 	struct gf_ioc_chip_info info;
 
@@ -475,6 +565,12 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		if (gf_dev->device_available == 1) {
 			pr_debug("Sensor has already powered-on.\n");
 		} else {
+			status = enable_regulator_3V3(&gf_dev->spi->dev);
+			pr_err("p_3v3_vreg 001 = %p\n", p_3v3_vreg);
+			if(status) {
+				pr_err("enable regulator failed and disable it.\n");
+				disable_regulator_3V3();
+			}
 			gf_power_on(gf_dev);
 		}
 
@@ -487,6 +583,8 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		if (gf_dev->device_available == 0) {
 			pr_debug("Sensor has already powered-off.\n");
 		} else {
+			pr_err("Sensor try do powered-off.\n");
+			disable_regulator_3V3();
 			gf_power_off(gf_dev);
 		}
 
@@ -535,20 +633,20 @@ static long gf_compat_ioctl(struct file *filp, unsigned int cmd,
 }
 #endif /*CONFIG_COMPAT*/
 
-#ifndef GOODIX_DRM_INTERFACE_WA
-static void notification_work(struct work_struct *work)
-{
-	pr_debug("%s unblank\n", __func__);
-	dsi_bridge_interface_enable(FP_UNLOCK_REJECTION_TIMEOUT);
-}
-#endif
+//#ifndef GOODIX_DRM_INTERFACE_WA
+//static void notification_work(struct work_struct *work)
+//{
+//	pr_debug("%s unblank\n", __func__);
+//	dsi_bridge_interface_enable(FP_UNLOCK_REJECTION_TIMEOUT);
+//}
+//#endif
 
 static irqreturn_t gf_irq(int irq, void *handle)
 {
 	struct gf_dev *gf_dev = &gf;
 #if defined(GF_NETLINK_ENABLE)
 	char temp[4] = { 0x0 };
-	uint32_t key_input = 0;
+//	uint32_t key_input = 0;
 	temp[0] = GF_NET_EVENT_IRQ;
 	pr_debug("%s enter\n", __func__);
 	if(fp_wakelock != NULL)
@@ -557,13 +655,13 @@ static irqreturn_t gf_irq(int irq, void *handle)
 
 	if ((gf_dev->wait_finger_down == true) && (gf_dev->device_available == 1) &&
 		(gf_dev->fb_black == 1)) {
-		key_input = KEY_RIGHT;
-		input_report_key(gf_dev->input, key_input, 1);
-		input_sync(gf_dev->input);
-		input_report_key(gf_dev->input, key_input, 0);
-		input_sync(gf_dev->input);
+//		key_input = KEY_RIGHT;
+//		input_report_key(gf_dev->input, key_input, 1);
+//		input_sync(gf_dev->input);
+//		input_report_key(gf_dev->input, key_input, 0);
+//		input_sync(gf_dev->input);
 		gf_dev->wait_finger_down = false;
-		schedule_work(&gf_dev->work);
+//		schedule_work(&gf_dev->work);
 	}
 
 #elif defined (GF_FASYNC)
@@ -667,6 +765,12 @@ static int gf_open(struct inode *inode, struct file *filp)
 		filp->private_data = gf_dev;
 		nonseekable_open(inode, filp);
 		pr_debug("Succeed to open device. irq = %d\n", gf_dev->irq);
+#ifndef GOODIX_DRM_INTERFACE_WA
+		if (gf_dev->screen_state_wq) {
+			queue_delayed_work(gf_dev->screen_state_wq, &gf_dev->screen_state_dw, 5 * HZ);
+			pr_info("%s:queue_delayed_work\n", __func__);
+		}
+#endif
 	} else {
 		pr_debug("No device for minor %d\n", iminor(inode));
 	}
@@ -723,12 +827,19 @@ static int gf_release(struct inode *inode, struct file *filp)
 		free_irq(gf_dev->irq, gf_dev);
 		gpio_free(gf_dev->irq_gpio);
 		gpio_free(gf_dev->reset_gpio);
+		disable_regulator_3V3();
 		gf_power_off(gf_dev);
 #ifdef GF_PW_CTL
 		gpio_free(gf_dev->pwr_gpio);
 #endif
 	}
 
+#ifndef GOODIX_DRM_INTERFACE_WA
+	if (gf_dev->screen_state_wq) {
+		cancel_delayed_work_sync(&gf_dev->screen_state_dw);
+		pr_info("%s:cancel_delayed_work_sync\n", __func__);
+	}
+#endif
 	mutex_unlock(&device_list_lock);
 	return status;
 }
@@ -752,6 +863,134 @@ static const struct file_operations gf_fops = {
 
 
 #ifndef GOODIX_DRM_INTERFACE_WA
+
+static int goodix_check_panel(struct device_node *np)
+{
+	int i;
+	int count;
+	struct device_node *node;
+	struct drm_panel *panel;
+
+	if(!np) {
+		pr_err("device is null,failed to find active panel\n");
+		return -ENODEV;
+	}
+	count = of_count_phandle_with_args(np, "panel", NULL);
+	pr_info("%s:of_count_phandle_with_args:count=%d\n", __func__,count);
+	if (count <= 0)
+		return -ENODEV;
+	for (i = 0; i < count; i++) {
+		node = of_parse_phandle(np, "panel", i);
+		panel = of_drm_find_panel(node);
+		of_node_put(node);
+		if (!IS_ERR(panel)) {
+			active_panel = panel;
+			pr_info("%s:active_panel = panel\n", __func__);
+			return 0;
+		} else {
+			active_panel = NULL;
+			pr_info("%s:active_panel = NULL\n", __func__);
+		}
+	}
+	return PTR_ERR(panel);
+}
+
+static void goodix_screen_state_for_fingerprint_callback(enum panel_event_notifier_tag notifier_tag,
+  		struct panel_event_notification *notification, void *client_data)
+{
+
+	struct gf_dev *gf_dev = client_data;
+	char temp[4] = { 0x0 };
+	if (!gf_dev)
+	 	return ;
+
+	if (!notification) {
+		pr_err("%s:Invalid notification\n", __func__);
+		return;
+	}
+
+	if(notification->notif_data.early_trigger) {
+		return;
+	}
+	if(notifier_tag == PANEL_EVENT_NOTIFICATION_PRIMARY){
+		switch (notification->notif_type) {
+			case DRM_PANEL_EVENT_UNBLANK:
+			pr_info("%s:DRM_PANEL_EVENT_UNBLANK\n", __func__);
+			if (gf_dev->device_available == 1) {
+				gf_dev->fb_black = 0;
+#if defined(GF_NETLINK_ENABLE)
+				temp[0] = GF_NET_EVENT_FB_UNBLACK;
+				sendnlmsg(temp);
+#elif defined (GF_FASYNC)
+
+				if (gf_dev->async) {
+					kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
+				}
+
+#endif
+			}
+			pr_info("%s:exit\n", __func__);
+				break;
+			case DRM_PANEL_EVENT_BLANK:
+			pr_info("%s:DRM_PANEL_EVENT_BLANK\n", __func__);
+			if (gf_dev->device_available == 1) {
+				gf_dev->fb_black = 1;
+				gf_dev->wait_finger_down = true;
+#if defined(GF_NETLINK_ENABLE)
+				temp[0] = GF_NET_EVENT_FB_BLACK;
+				sendnlmsg(temp);
+#elif defined (GF_FASYNC)
+
+				if (gf_dev->async) {
+					kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
+				}
+
+#endif
+			}
+			pr_info("%s:exit\n", __func__);
+				break;
+			default:
+				break;
+		}
+	}
+}
+
+static void goodix_register_panel_notifier_work(struct work_struct *work)
+{
+	struct gf_dev *gf_dev = container_of(work, struct gf_dev,screen_state_dw.work);
+	int error = 0;
+	static retry_count = 0;
+	struct device_node *node;
+	node = of_find_node_by_name(NULL, "fingerprint-screen");
+	if (!node) {
+		pr_err("%s ERROR: Cannot find node with panel!", __func__);
+		return;
+	}
+
+	error = goodix_check_panel(node);
+	if (active_panel) {
+		pr_info("success to get active panel, retry times = %d",retry_count);
+		if (!cookie) {
+			cookie = panel_event_notifier_register(PANEL_EVENT_NOTIFICATION_PRIMARY,
+					PANEL_EVENT_NOTIFIER_CLIENT_FINGERPRINT, active_panel,
+					goodix_screen_state_for_fingerprint_callback, (void*)gf_dev);
+			if (IS_ERR(cookie))
+				pr_err("%s:Failed to register for active_panel events\n", __func__);
+			else
+				pr_info("%s:active_panel_event_notifier_register register succeed\n", __func__);
+		}
+	} else {
+		pr_err("Failed to register panel notifier, try again\n");
+		if (retry_count++ < 5) {
+			queue_delayed_work(gf_dev->screen_state_wq, &gf_dev->screen_state_dw, 5 * HZ);
+		} else {
+			pr_err("Failed to register panel notifier, not try\n");
+		}
+		return;
+    }
+}
+
+/*
 static int goodix_fb_state_chg_callback(struct notifier_block *nb,
 					unsigned long val, void *data)
 {
@@ -818,6 +1057,7 @@ static int goodix_fb_state_chg_callback(struct notifier_block *nb,
 static struct notifier_block goodix_noti_block = {
 	.notifier_call = goodix_fb_state_chg_callback,
 };
+*/
 #endif
 
 static struct class *gf_class;
@@ -844,9 +1084,6 @@ static int gf_probe(struct platform_device *pdev)
 	gf_dev->device_available = 0;
 	gf_dev->fb_black = 0;
 	gf_dev->wait_finger_down = false;
-#ifndef GOODIX_DRM_INTERFACE_WA
-	INIT_WORK(&gf_dev->work, notification_work);
-#endif
 
 	if (gf_parse_dts(gf_dev)) {
 		goto error_hw;
@@ -895,7 +1132,7 @@ static int gf_probe(struct platform_device *pdev)
 		}
 
 		gf_dev->input->name = GF_INPUT_NAME;
-		gf_dev->input->id.vendor  = 0x0666;
+		gf_dev->input->id.vendor = 0x0666;
 		gf_dev->input->id.product = 0x0888;
 		status = input_register_device(gf_dev->input);
 
@@ -920,8 +1157,10 @@ static int gf_probe(struct platform_device *pdev)
 	spi_clock_set(gf_dev, 1000000);
 #endif
 #ifndef GOODIX_DRM_INTERFACE_WA
-	gf_dev->notifier = goodix_noti_block;
-	mi_drm_register_client(&gf_dev->notifier);
+		gf_dev->screen_state_wq = create_singlethread_workqueue("screen_state_wq");
+		if (gf_dev->screen_state_wq) {
+			INIT_DELAYED_WORK(&gf_dev->screen_state_dw,goodix_register_panel_notifier_work);
+		}
 #endif
 	gf_dev->irq = gf_irq_num(gf_dev);
 	fp_wakelock = wakeup_source_register(&gf_dev->spi->dev, "fp_wakelock");
@@ -963,6 +1202,8 @@ static int gf_remove(struct platform_device *pdev)
 #endif
 {
 	struct gf_dev *gf_dev = &gf;
+	pr_debug("%s\n", __func__);
+	disable_regulator_3V3();
 	wakeup_source_unregister(fp_wakelock);
 	fp_wakelock = NULL;
 	/* make sure ops on existing fds can abort cleanly */
@@ -986,7 +1227,15 @@ static int gf_remove(struct platform_device *pdev)
 	}
 
 #ifndef GOODIX_DRM_INTERFACE_WA
-	mi_drm_unregister_client(&gf_dev->notifier);
+	if (gf_dev->screen_state_wq) {
+		destroy_workqueue(gf_dev->screen_state_wq);
+	}
+
+	if (active_panel && !IS_ERR(cookie)) {
+		panel_event_notifier_unregister(cookie);
+	} else {
+		pr_err("%s:active_panel_event_notifier_unregister falt\n", __func__);
+	}
 #endif
 	mutex_unlock(&device_list_lock);
 	return 0;

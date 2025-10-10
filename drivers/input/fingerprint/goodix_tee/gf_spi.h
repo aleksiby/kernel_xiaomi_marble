@@ -30,7 +30,7 @@ enum FP_MODE {
 #define GF_NAV_INPUT_HEAVY			KEY_CHAT
 #endif
 
-#define GF_KEY_INPUT_HOME			KEY_HOME
+#define GF_KEY_INPUT_HOME			KEY_SELECT
 #define GF_KEY_DOUBLE_CLICK			BTN_C
 #define GF_KEY_INPUT_MENU			KEY_MENU
 #define GF_KEY_INPUT_BACK			KEY_BACK
@@ -107,12 +107,12 @@ struct gf_ioc_chip_info {
 #define USE_PLATFORM_BUS		1
 /*#define  USE_SPI_BUS  1*/
 /*#define GF_FASYNC   1*//*If support fasync mechanism.*/
-/*#define CONFIG_FINGERPRINT_FP_VREG_CONTROL*/
-/*#ifndef CONFIG_FINGERPRINT_FP_VREG_CONTROL*/
-/*#define GF_PW_CTL 1*/
-/*#endif*/
+//#define CONFIG_FINGERPRINT_FP_VREG_CONTROL
+//#ifndef CONFIG_FINGERPRINT_FP_VREG_CONTROL
+//#define GF_PW_CTL 1
+//#endif
 #undef GF_PW_CTL
-#define CONFIG_FINGERPRINT_FP_VREG_CONTROL
+
 #define GF_NETLINK_ENABLE 1
 #define GF_NET_EVENT_IRQ 1
 #define GF_NET_EVENT_FB_BLACK 2
@@ -142,7 +142,9 @@ struct gf_dev {
 #ifdef GF_FASYNC
 	struct fasync_struct *async;
 #endif
-	struct notifier_block notifier;
+	//struct notifier_block notifier;
+	struct workqueue_struct *screen_state_wq;
+	struct delayed_work screen_state_dw;
 	char device_available;
 	char fb_black;
 	char wait_finger_down;
